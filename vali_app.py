@@ -59,7 +59,7 @@ DB_FILE = DATA / "vali.db"
 ASBIS_FILE = DATA / "asbis_prices.json"
 SHOP_INDEX_FILE = DATA / "shop_index.json"
 PORT = int(os.environ.get("APP_PORT", "8766"))
-APP_VERSION = "6"
+APP_VERSION = "7"
 VALI_BASE = "https://www.vali.bg"
 
 OWN_TAG = "vali-owned"          # по този таг приложението за Асбис разбира, че не трябва да пипа цената и бройките
@@ -2854,7 +2854,10 @@ class Handler(BaseHTTPRequestHandler):
         try:
             body = self._json_body()
             if path == "/api/settings":
-                save_settings(clean_settings(body))
+                new = clean_settings(body)
+                if not new["cloud_key"]:  # страницата не знае ключа – не го губим при запис
+                    new["cloud_key"] = load_settings()["cloud_key"]
+                save_settings(new)
                 self._send(200, {"ok": True})
             elif path == "/api/vali_refresh":
                 start_job(bool(body.get("full")))
