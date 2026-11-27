@@ -1,0 +1,5 @@
+data/*
+!data/vali_state.enc
+settings.json
+cloud-settings.json
+__pycache__/
