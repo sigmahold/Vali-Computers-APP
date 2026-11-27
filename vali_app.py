@@ -59,7 +59,7 @@ DB_FILE = DATA / "vali.db"
 ASBIS_FILE = DATA / "asbis_prices.json"
 SHOP_INDEX_FILE = DATA / "shop_index.json"
 PORT = int(os.environ.get("APP_PORT", "8766"))
-APP_VERSION = "7"
+APP_VERSION = "8"
 VALI_BASE = "https://www.vali.bg"
 
 OWN_TAG = "vali-owned"          # по този таг приложението за Асбис разбира, че не трябва да пипа цената и бройките
@@ -469,8 +469,9 @@ def cloud_unpack(secret):
             except (ValueError, zlib.error) as e:
                 if plain.name == "vali.db":
                     print("Кешът с данните от Vali не се отваря (%s) – ще се свалят наново." % e)
-                    continue
-                raise SystemExit("Файлът data/vali_state.enc не се отваря: %s. Провери Secret VALI_STATE_KEY." % e)
+                else:
+                    print("Файлът data/vali_state.enc не се отваря (%s) – списъкът със свързаните продукти ще се възстанови от магазина." % e)
+                continue
             plain.write_bytes(raw)
             _SEAL_SEEN[plain.name] = hashlib.sha256(raw).hexdigest()
 
@@ -1921,6 +1922,49 @@ def refresh_all(s, force_full=False):
     return asbis_loaded
 
 
+def rebuild_state(state, shop, D, s, a_items):
+    """Ако списъкът със свързаните продукти липсва, го възстановява от таговете в магазина (без дубликати)."""
+    vat = 1 + s["vat_rate"] / 100.0
+    rows, _ = build_new_rows(D, s, state={"products": {}})
+    by_sku = {nsku(r["sku"]): r["id"] for r in rows}
+    for r in D["recs"]:  # и по модела – ако артикулният номер е бил даден по друг начин
+        if r["model"]:
+            by_sku.setdefault(nsku(r["model"]), r["id"])
+    created = 0
+    for sp in shop:
+        if CREATED_TAG in sp["tags"]:
+            vid = by_sku.get(nsku(sp["sku"]))
+            if vid and vid not in state["products"]:
+                tag = next((x for x in sp["tags"] if x.startswith("Наличност:")), None)
+                state["products"][vid] = {"pid": sp["pid"], "vid": sp["vid"], "iid": sp["iid"], "sku": sp["sku"], "price": sp["price"],
+                                          "qty": None, "tag": tag, "body": None, "cols": None, "cat": ""}
+                created += 1
+    owned_n = 0
+    if any(OWN_TAG in sp["tags"] and CREATED_TAG not in sp["tags"] for sp in shop):
+        matches, _a = build_matches(D, shop, a_items, s, state)
+        recmap = {r["id"]: r for r in D["recs"]}
+        for vid, m in matches.items():
+            sp = m["sp"]
+            if OWN_TAG not in sp["tags"] or m.get("dup") or vid in state["owned"]:
+                continue
+            pct, rule = None, ""
+            v = vali_cost(recmap[vid], s)
+            try:
+                if v:
+                    pct = round((float(sp["price"]) / vat / v - 1) * 100, 2)  # цената сега е от Vali – пазим същия процент
+                    rule = "възстановено от цената в магазина"
+                    if not (0 <= pct <= 300):
+                        pct = None
+            except (TypeError, ValueError):
+                pct = None
+            tag = next((x for x in sp["tags"] if x.startswith("Наличност:")), None)
+            state["owned"][vid] = {"pid": sp["pid"], "variant": sp["vid"], "iid": sp["iid"], "sku": sp["sku"], "title": sp["title"][:120],
+                                   "pct": pct, "rule": rule, "price": sp["price"], "qty": None, "tag": tag,
+                                   "since": datetime.datetime.now().strftime("%d.%m.%Y %H:%M")}
+            owned_n += 1
+    return created, owned_n
+
+
 def asbis_fresh():
     a = load_asbis()
     return bool(a and a.get("items") and time.time() - a.get("at", 0) < 6 * 3600), (a or {}).get("items") or {}
@@ -1952,6 +1996,11 @@ def run_sync(mode, limit=None):
             raise ShopifyError("Записаното състояние е за друг магазин (%s). Не променям нищо." % state["shop"], True)
         slog("Чета продуктите от магазина за съвпадения…")
         shop = shop_index(client)
+        if not state["products"] and not state["owned"]:
+            n_c, n_o = rebuild_state(state, shop, D, s, a_items)
+            if n_c or n_o:
+                slog("Възстановен списък от магазина: създадени от Vali %d, поети от Асбис %d." % (n_c, n_o))
+                save_state(state)
         matches, a_by = build_matches(D, shop, a_items, s, state)
         decisions = decide(D, matches, a_by, a_loaded, s, state)
         rows, summary = build_new_rows(D, s, matched=matches.keys(), state=state)
