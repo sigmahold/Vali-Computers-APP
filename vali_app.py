@@ -59,7 +59,7 @@ DB_FILE = DATA / "vali.db"
 ASBIS_FILE = DATA / "asbis_prices.json"
 SHOP_INDEX_FILE = DATA / "shop_index.json"
 PORT = int(os.environ.get("APP_PORT", "8766"))
-APP_VERSION = "8"
+APP_VERSION = "9"
 VALI_BASE = "https://www.vali.bg"
 
 OWN_TAG = "vali-owned"          # по този таг приложението за Асбис разбира, че не трябва да пипа цената и бройките
@@ -390,10 +390,7 @@ def load_settings():
     d = {}
     env_json = os.environ.get("VALI_SETTINGS", "").strip()  # в публичния GitHub настройките са в скрит Secret
     if env_json:
-        try:
-            d = json.loads(env_json)
-        except ValueError:
-            raise SystemExit("VALI_SETTINGS в GitHub Secrets не е валиден текст. Копирай го наново от приложението.")
+        d = parse_cloud_settings(env_json)
     for f in (() if d else (SETTINGS_FILE, CLOUD_SETTINGS_FILE)):
         if f.exists():
             try:
@@ -405,6 +402,32 @@ def load_settings():
         if os.environ.get(env, "").strip():
             d[key] = os.environ[env].strip()
     return clean_settings(d)
+
+
+def parse_cloud_settings(raw):
+    """Чете VALI_SETTINGS: кодиран вид (b64:...) или обикновен JSON. Търпи интервали, нови редове и кавички около текста."""
+    import base64
+    txt = re.sub(r"\s+", "", raw) if raw.strip().startswith(("b64:", "eyJ")) else raw.strip()
+    txt = txt.strip("`'\" \n\r\t")
+    cands = []
+    if txt.startswith("b64:"):
+        cands.append(txt[4:])
+    elif not txt.startswith("{"):
+        cands.append(txt)
+    for c in cands:
+        try:
+            return json.loads(base64.urlsafe_b64decode(c + "=" * (-len(c) % 4)).decode("utf-8"))
+        except (ValueError, UnicodeDecodeError):
+            pass
+    try:
+        d = json.loads(txt if txt.startswith("{") else raw)
+        if isinstance(d, dict):
+            return d
+    except ValueError:
+        pass
+    raise SystemExit("VALI_SETTINGS в GitHub Secrets не се чете (дължина %d знака, започва с «%s», завършва с «%s»). "
+                     "В приложението натисни „2) Покажи скритите стойности“ → Копирай до VALI_SETTINGS и замени Secret-а – текстът трябва да започва с b64:"
+                     % (len(raw), raw.strip()[:4], raw.strip()[-3:]))
 
 
 def save_settings(s):
@@ -502,9 +525,10 @@ def cloud_settings_json(s):
 
 
 def cloud_secrets():
+    import base64
     s = ensure_cloud_key()
-    return {"VALI_SETTINGS": cloud_settings_json(s), "VALI_STATE_KEY": s["cloud_key"],
-            "size": len(cloud_settings_json(s).encode("utf-8"))}
+    enc = "b64:" + base64.urlsafe_b64encode(cloud_settings_json(s).encode("utf-8")).decode("ascii").rstrip("=")
+    return {"VALI_SETTINGS": enc, "VALI_STATE_KEY": s["cloud_key"], "size": len(enc)}
 
 
 def cloud_export():
